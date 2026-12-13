@@ -15,7 +15,7 @@ import gateway  # noqa: E402  reads its settings from the environment loaded abo
 
 PORT = int(os.environ.get("PORT", 8000))
 PUBLIC_URL = os.environ.get("PUBLIC_URL", f"http://localhost:{PORT}").rstrip("/")
-PAGES = {"/": "admin.html", "/chat": "chat.html"}
+PAGES = {"/": "chat.html", "/chat": "chat.html", "/admin": "admin.html"}
 WEBHOOKS = []
 
 
@@ -92,6 +92,8 @@ class H(BaseHTTPRequestHandler):
             limit = self.headers.get("X-Meterfair-Max-Multiplier")      # per request; "none" = run now
             limit = client["max_mult"] if limit is None else gateway.price_limit(None if limit == "none" else limit)
             return gateway.complete(client, body, self.headers.get("X-Meterfair-Quote"), limit)
+        if path == "/v1/trial":
+            return {"api_key": gateway.create_trial()["api_key"]}
         if path == "/v1/settings":
             gateway.set_limit(gateway.client_for(self.token())["id"], body["max_multiplier"])
             return {"ok": True}

@@ -35,7 +35,7 @@ A load test with real OpenAI calls: 24 chat requests and 12 eval jobs arriving t
 Put `STRIPE_SECRET_KEY` (sandbox), `STRIPE_WEBHOOK_SECRET`, `OPENAI_API_KEY` and a long random `ADMIN_TOKEN` in `.env`.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install stripe
-.venv/bin/python server.py                            # operator dashboard at /, client chat at /chat
+.venv/bin/python server.py                            # client page at /, operator dashboard at /admin
 stripe listen --forward-to localhost:8000/webhook     # prints the webhook secret
 .venv/bin/python test_app.py                          # end-to-end test, costs about a cent
 ```

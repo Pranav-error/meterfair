@@ -27,6 +27,7 @@ MAX_TOKENS = 500
 QUOTE_TTL = 30
 MAX_WAIT = 90
 WELCOME_CENTS = 100
+TRIALS_PER_HOUR = int(os.environ.get("TRIALS_PER_HOUR", 40))
 SETTLE_UNITS = 10                 # settle as soon as $0.001 is owed; the sweeper picks up the rest
 PASS_THROUGH = ("messages", "temperature", "top_p", "stop", "response_format", "tools", "tool_choice", "seed")
 
@@ -77,6 +78,14 @@ def create_client(name, email):
     db("INSERT INTO clients(id,ts,name,email,key_hash,customer,subscription) VALUES(?,?,?,?,?,?,?)", (cid, time.time(), name.strip(), email.strip(), hashed(key), customer, sub))
     add_credit(cid, WELCOME_CENTS, "promotional", "welcome-" + cid)
     return {"id": cid, "api_key": key}           # shown once; only the hash is stored
+
+
+def create_trial():
+    """Self-serve key for visitors. Capped, since each one creates Stripe sandbox objects; OpenAI spend has its own cap."""
+    if db("SELECT COUNT(*) n FROM clients WHERE email LIKE 'trial-%' AND ts>?", (time.time() - 3600,))[0]["n"] >= TRIALS_PER_HOUR:
+        raise Refused(429, "too many trials this hour, please try again later")
+    tag = secrets.token_hex(3)
+    return create_client("Trial " + tag, f"trial-{tag}@example.com")
 
 
 def client_for(key):

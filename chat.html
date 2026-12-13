@@ -21,7 +21,9 @@
 </style>
 </head><body><main style="max-width:760px">
 <div class="row"><h1>Meter<b>Fair</b></h1><span class="dim" id="who"></span></div>
-<form class="panel row" id="login"><input id="tok" type="password" aria-label="API key" placeholder="Your API key (mf_...)" autocomplete="off"><button class="go">Start</button><span class="err" id="lerr"></span></form>
+<div class="panel" id="intro"><h2>AI requests priced by live load, billed with Stripe</h2><p style="margin:0 0 12px">Each request costs less when the system is quiet and more when it is busy. Set a maximum price once: urgent work runs now, flexible work waits for a cheaper moment.</p>
+  <div class="row"><button class="go" id="trial">Try it free</button><span class="dim">$1 of credit, no sign-up. Stripe sandbox, so no real money moves.</span></div></div>
+<form class="panel row" id="login"><input id="tok" type="password" aria-label="API key" placeholder="Already have an API key? (mf_...)" autocomplete="off"><button class="go">Start</button><span class="err" id="lerr"></span></form>
 <div id="app" hidden style="display:grid;gap:16px">
   <div class="kpis">
     <div class="panel"><div class="v" id="mult">–</div><div class="dim">price now, × OpenAI cost</div></div>
@@ -43,7 +45,8 @@ async function api(path, body, extra = {}) {
   const j = await r.json(); if (!r.ok) throw new Error(j.error.message); return j;
 }
 async function tick() { const m = await api('/v1/me'); $('who').textContent = m.name; $('mult').textContent = m.multiplier.toFixed(2) + '×'; $('load').textContent = Math.round(m.load * 100) + '%'; $('bal').textContent = usd(m.balance_usd); }
-async function open_() { try { await tick(); const lim = (await api('/v1/me')).max_multiplier ?? ''; if (![...$('limit').options].some(o => o.value === String(lim))) $('limit').add(new Option(lim + '×', lim)); $('limit').value = lim; } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
+async function open_() { try { await tick(); const lim = (await api('/v1/me')).max_multiplier ?? ''; if (![...$('limit').options].some(o => o.value === String(lim))) $('limit').add(new Option(lim + '×', lim)); $('limit').value = lim; } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = $('intro').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
+$('trial').onclick = async () => { $('trial').disabled = true; $('lerr').textContent = ''; try { tok = (await api('/v1/trial', {})).api_key; await open_(); } catch (e) { $('lerr').textContent = e.message; } $('trial').disabled = false; };
 $('login').onsubmit = e => { e.preventDefault(); tok = $('tok').value.trim(); open_(); };
 $('limit').onchange = async () => { try { await api('/v1/settings', { max_multiplier: $('limit').value ? Number($('limit').value) : null }); $('saved').textContent = 'Saved. Applies to every request from this key.'; } catch (e) { $('saved').textContent = 'Not saved: ' + e.message; } };
 $('ask').onsubmit = async e => {

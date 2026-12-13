@@ -69,6 +69,14 @@ try:
     assert call("/webhook", ev, **{"Stripe-Signature": "t=1,v1=00"})[0] == 400
     assert signed(ev)[0] == 200 and signed(ev)[0] == 200
     assert abs(call("/v1/me", key=a)[1]["balance_usd"] - before - 5) < 1e-9
+    # self-serve trial gives a working key, and is capped
+    T = call("/v1/trial", {})[1]["api_key"]
+    assert call("/v1/chat/completions", MSG, T)[0] == 200 and call("/api/overview", key=T)[0] == 401
+    gateway.db("UPDATE clients SET email='trial-x' WHERE email LIKE 'trial-%'")
+    for i in range(gateway.TRIALS_PER_HOUR):
+        gateway.db("INSERT INTO clients(id,ts,email) VALUES(?,?,'trial-fill')", (f"fill{i}", time.time()))
+    assert call("/v1/trial", {})[0] == 429
+    gateway.db("DELETE FROM clients WHERE email='trial-fill'")
     # account-wide maximum price: validated, saved, then used by the load test below without any header
     for bad in (1.1, 5, "x", float("nan")):
         assert call("/v1/settings", {"max_multiplier": bad}, b)[0] == 400, bad

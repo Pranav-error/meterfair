@@ -247,7 +247,7 @@ async function poll() {
   } catch {}
 }
 setInterval(poll, 1000);
-status().then(preview).then(() => live && invoices());
+status().then(preview).then(() => location.hash === '#autorun' ? $('#run').click() : live && invoices());
 </script>
 </body>
 </html>

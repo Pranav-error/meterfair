@@ -50,8 +50,8 @@ async function tick() {
   const o = await api('/api/overview'), sum = k => o.clients.reduce((a, c) => a + c[k], 0);
   $('load').textContent = Math.round(o.load * 100) + '% load'; $('slots').textContent = `${o.running} of ${o.slots} slots, ${o.queued} queued`;
   $('mult').textContent = o.multiplier.toFixed(2) + '×'; $('reqs').textContent = sum('requests'); $('evs').textContent = sum('meter_events');
-  $('rev').textContent = usd(sum('charge'), 4); $('margin').textContent = `charged, on ${usd(sum('cost'), 4)} OpenAI cost`;
-  fill($('clients'), o.clients.map(c => [c.name, c.requests, c.tokens.toLocaleString(), usd(c.cost), usd(c.charge), usd(c.billed, 4), usd(c.balance, 4)]));
+  $('rev').textContent = usd(sum("charge")); $('margin').textContent = `charged, on ${usd(sum("cost"))} OpenAI cost`;
+  fill($('clients'), o.clients.map(c => [c.name, c.requests, c.tokens.toLocaleString(), usd(c.cost), usd(c.charge), usd(c.billed, 4), usd(c.balance)]));
   $('bars').replaceChildren(...o.recent.reverse().map(r => { const d = document.createElement('div'); d.style.cssText = `flex:1;max-width:24px;border-radius:3px 3px 0 0;height:${r.mult / 4 * 100}%;background:${r.mult > 2.5 ? 'var(--orange)' : 'var(--green)'}`; d.title = `${r.name}: ${r.mult.toFixed(2)}×, ${r.tokens} tokens, ${usd(r.charge)}`; return d; }));
   if (o.webhooks.length) $('hooks').textContent = o.webhooks.reverse().map(w => w.t + ' ' + w.type).join(' · ');
 }

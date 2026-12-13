@@ -40,7 +40,7 @@ async function api(path, body, extra = {}) {
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', ...extra }, body: body && JSON.stringify(body) });
   const j = await r.json(); if (!r.ok) throw new Error(j.error.message); return j;
 }
-async function tick() { const m = await api('/v1/me'); $('who').textContent = m.name; $('mult').textContent = m.multiplier.toFixed(2) + '×'; $('load').textContent = Math.round(m.load * 100) + '%'; $('bal').textContent = usd(m.balance_usd, 4); }
+async function tick() { const m = await api('/v1/me'); $('who').textContent = m.name; $('mult').textContent = m.multiplier.toFixed(2) + '×'; $('load').textContent = Math.round(m.load * 100) + '%'; $('bal').textContent = usd(m.balance_usd); }
 async function open_() { try { await tick(); } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
 $('login').onsubmit = e => { e.preventDefault(); tok = $('tok').value.trim(); open_(); };
 $('ask').onsubmit = async e => {

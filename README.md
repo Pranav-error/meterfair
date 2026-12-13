@@ -1,37 +1,43 @@
-# MeterFair: statistical settlement for AI usage on Stripe
+# MeterFair: live load-based pricing for AI usage, settled on Stripe
 
-**Track:** Micro-Transactions / Usage-Based · **Stack:** Python stdlib server + Stripe SDK, one HTML page
+**Tracks:** Usage-Based · Micro-Transactions · **Stack:** Python stdlib server + Stripe SDK, one HTML page
 
 ## Problem
-AI usage is millions of sub-cent events. Charging each one on card rails is impossible (fixed per-auth fees dwarf the amount), so teams fall back to coarse monthly invoices that nobody can audit.
-Flat per-token prices are also wrong. A GPU step serves the whole batch, so a token's real cost depends on what it's batched with: in our model it costs **39× more** at batch 1 than at batch 64.
+AI inference is priced as if every token cost the same. It doesn't. A GPU at 5% load at night has idle capacity worth almost nothing; at midday peak every batch slot is scarce. Today's options are blunt:
+- **Flat per-token** (most APIs): the same price at 3 am and at peak.
+- **Fixed tiers / clock windows** (OpenAI Flex/Priority, DeepSeek off-peak): better, but static and coarse, the same for everyone in a window.
 
-## What it does
-1. **Concurrency-aware pricing.** Each token is priced at `(α/b + β) × markup`, where `b` is the live GPU batch size. α is the shared weight-load cost per step and β the per-sequence KV cost. Defaults: $2.50/GPU-hr, 25 ms step.
-2. **Statistical settlement.** Sub-cent costs accumulate per customer and settle to a **Stripe Billing Meter event** only when a threshold is crossed. **1,000,000 usage events → 21 meter events.** Billed equals true cost to within one meter unit ($0.0001) per customer, because leftovers at period close use unbiased randomized rounding.
-   - **Lottery mode (Micali–Rivest):** stateless. Each event of value `v` emits a `T`-unit settlement with probability `v/T`. It's unbiased (`E[billed] = actual`) and needs no shared balance, so edge nodes can settle independently; variance falls as settlements grow. The demo shows the trade-off live.
-3. **Stripe billing loop.** A Meter (sum) feeds a metered Price, then a Subscription, prepaid **Credit grants** drawn down by usage, **invoice previews**, **top-ups** as new credit grants, and **webhooks**. Each meter event carries an `identifier` for idempotency, so retries never double-bill.
+As a result, peak traffic underpays for the scarcity it causes, flexible work overpays for capacity nobody else wants, and idle GPUs earn nothing.
 
-## Result (seeded simulation, 3 customers, 1M tokens)
-| Customer | True cost | Flat per-token | Flat ÷ true |
+## What MeterFair does
+1. **Live load-based price per request:** `price(u) = floor + congestion × u²`, where `u` is live GPU load. In the demo that runs from **$0.42/M tokens at night to $9.04/M at peak (21×)**.
+2. **Upfront quote:** `GET /api/quote` returns the price before the request runs (valid 30 s). Flexible jobs wait for a cheap quote, which moves load into idle hours.
+3. **Statistical settlement on Stripe:** 1,000,000 sub-cent usage events become **21 Stripe Billing Meter events**, and the billed total matches what's owed to within one meter unit ($0.0001) per customer. The **lottery mode** (after Micali–Rivest) is stateless: each event settles a full threshold with probability `value/threshold`, unbiased, with no shared counter, so independent inference nodes can each bill Stripe directly.
+4. **Stripe end to end:** a Meter (sum) feeds a metered Price, then a Subscription per customer, prepaid **Credit grants** drawn down by usage, **top-ups** as new credit grants, **invoice previews** showing credits applied, and **signed webhooks**. Each meter event has an `identifier`, so retries never double-bill.
+
+## Results (seeded simulation, 1M tokens, 3 customers; all prices revenue-neutral)
+| Customer | Flat | Peak/off-peak window | Live load |
 |---|---|---|---|
-| Acme Chat (peak hours) | $0.36 | $1.46 | **4.03× overcharged** |
-| Globex Agents (steady) | $1.28 | $1.13 | 0.88× |
-| Initech Batch (off-peak) | $1.59 | $0.65 | 0.41× (subsidised) |
+| Acme Chat (peak hours) | $2.28 | $2.58 | **$3.00** (pays for scarcity) |
+| Globex Agents (steady) | $1.77 | $1.58 | $1.32 |
+| Initech Batch (flexible) | $1.01 | $0.90 | $0.75 |
 
-The flat price is revenue-neutral (same total), but it moves money from peak-hour customers to off-peak ones.
+When Initech follows the live quotes, its bill drops from **$0.75 to $0.10 (86% cheaper)** because its work moves into idle GPU hours.
+
+## Prior art (and what's new)
+Stripe Meters, Stripe token billing and Metronome already meter usage. OpenAI offers Flex and Priority tiers, and DeepSeek has off-peak windows. Concurrency-aware cost estimation is in recent research (arXiv 2606.11690). Probabilistic micropayments come from Micali–Rivest. **MeterFair's contribution is the combination:** per-request prices from live load, quoted upfront, settled statelessly into Stripe Meters and credits.
 
 ## Run
 ```bash
 python3 -m venv .venv && .venv/bin/pip install stripe
-echo "STRIPE_SECRET_KEY=sk_test_..." > .env        # sandbox key; live keys are refused
-.venv/bin/python engine.py                         # self-check: asserts the numbers above
-.venv/bin/python server.py                         # http://localhost:8000 → "Set up Stripe objects" → Run
-stripe listen --forward-to localhost:8000/webhook  # optional: put the whsec_ in .env as STRIPE_WEBHOOK_SECRET
+echo "STRIPE_SECRET_KEY=sk_test_..." > .env          # sandbox key; live keys are refused
+.venv/bin/python engine.py                           # self-check: asserts the numbers above
+.venv/bin/python server.py                           # http://localhost:8000 → "Set up Stripe objects" → Run
+stripe listen --forward-to localhost:8000/webhook    # put its whsec_ in .env as STRIPE_WEBHOOK_SECRET
 ```
 With no key it runs in dry-run mode: same engine, no Stripe calls.
 
 ## Honest limits
-- The GPU cost model is a calibrated two-parameter model, not production telemetry. α and β are knobs in `engine.py`, and real deployments would feed measured batch occupancy.
-- The traffic is simulated; Stripe objects and meter events are real (sandbox).
-- Lottery mode with ~20 settlements has ~±10% variance per period. That's why threshold mode is the default and lottery is for stateless or edge settlement at higher settlement counts.
+- The price curve is a two-parameter model (`FLOOR`, `CONGESTION` in `engine.py`), and traffic is simulated. Stripe objects and meter events are real (sandbox). A production system would read load from the inference server's scheduler.
+- Lottery mode with ~20 settlements has ~±10% variance per period. Threshold mode is the default; lottery suits stateless edge settlement at higher settlement counts.
+- Live prices need a cap or a committed quote for customers who require predictable bills. The quote endpoint is the start of that.

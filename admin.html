@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MeterFair</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0b0d12; --panel:#141821; --line:#252b38; --text:#e7eaf0; --dim:#9aa3b5; --green:#3ddc97; --orange:#ff8a5c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:1200px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+  h1 { font-size:20px; margin:0; } h1 b { color:var(--green); } h2 { font-size:15px; margin:0 0 10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; overflow-x:auto; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .v { font-size:24px; font-weight:700; font-variant-numeric:tabular-nums; } .dim { color:var(--dim); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { text-align:right; padding:7px 8px; border-bottom:1px solid var(--line); white-space:nowrap; } th:first-child,td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; font-size:13px; }
+  input,textarea { background:#10141c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font:inherit; flex:1; min-width:180px; }
+  button { background:none; border:1px solid var(--line); color:var(--text); padding:10px 16px; border-radius:8px; font:inherit; cursor:pointer; }
+  button.go { background:var(--green); border-color:var(--green); color:#062016; font-weight:700; } button:disabled { opacity:.5; cursor:default; }
+  .err { color:var(--orange); } code { overflow-wrap:anywhere; } [hidden] { display:none !important; }
+</style>
+</head><body><main>
+<div class="row"><h1>Meter<b>Fair</b></h1><span class="dim">operator dashboard · Stripe sandbox</span></div>
+<form class="panel row" id="login"><input id="tok" type="password" aria-label="Operator token" placeholder="Operator token (ADMIN_TOKEN in .env)" autocomplete="off"><button class="go">Open</button><span class="err" id="lerr"></span></form>
+<div id="app" hidden style="display:grid;gap:16px">
+  <div class="kpis">
+    <div class="panel"><div class="v" id="load">–</div><div class="dim" id="slots"></div></div>
+    <div class="panel"><div class="v" id="mult">–</div><div class="dim">price now, × OpenAI cost</div></div>
+    <div class="panel"><div class="v" id="reqs">–</div><div class="dim">requests served</div></div>
+    <div class="panel"><div class="v" id="rev">–</div><div class="dim" id="margin"></div></div>
+    <div class="panel"><div class="v" id="evs">–</div><div class="dim">Stripe meter events</div></div>
+  </div>
+  <div class="panel"><h2>Price of the last 40 requests (× OpenAI cost)</h2><div id="bars" style="display:flex;align-items:flex-end;gap:3px;height:110px"></div></div>
+  <div class="panel"><h2>Clients</h2><table><thead><tr><th>Client</th><th>Requests</th><th>Tokens</th><th>OpenAI cost</th><th>Charged</th><th>Sent to Stripe</th><th>Credit left</th></tr></thead><tbody id="clients"></tbody></table>
+    <form class="row" id="add" style="margin-top:14px"><input id="name" aria-label="Client name" placeholder="Client name" required maxlength="80"><input id="email" type="email" aria-label="Billing email" placeholder="Billing email" required><button class="go">Add client</button></form>
+    <div id="newkey" style="margin-top:10px"></div></div>
+  <div class="panel"><h2>Stripe invoice previews</h2><table><thead><tr><th>Client</th><th>Usage</th><th>Credits applied</th><th>Due</th></tr></thead><tbody id="inv"></tbody></table>
+    <p class="dim">Stripe takes about a minute to add new usage, and invoices round to whole cents.</p><button id="refresh">Refresh from Stripe</button></div>
+  <div class="panel"><h2>Webhooks</h2><div id="hooks" class="dim">None received since the server started.</div></div>
+</div></main>
+<script>
+const $ = id => document.getElementById(id), usd = (v, d = 6) => '$' + v.toFixed(d);
+let tok = sessionStorage.mfAdmin || '';
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error.message); return j;
+}
+const fill = (el, rows) => el.replaceChildren(...rows.map(cells => { const tr = document.createElement('tr'); for (const c of cells) tr.insertCell().textContent = c; return tr; }));
+async function tick() {
+  const o = await api('/api/overview'), sum = k => o.clients.reduce((a, c) => a + c[k], 0);
+  $('load').textContent = Math.round(o.load * 100) + '% load'; $('slots').textContent = `${o.running} of ${o.slots} slots, ${o.queued} queued`;
+  $('mult').textContent = o.multiplier.toFixed(2) + '×'; $('reqs').textContent = sum('requests'); $('evs').textContent = sum('meter_events');
+  $('rev').textContent = usd(sum('charge'), 4); $('margin').textContent = `charged, on ${usd(sum('cost'), 4)} OpenAI cost`;
+  fill($('clients'), o.clients.map(c => [c.name, c.requests, c.tokens.toLocaleString(), usd(c.cost), usd(c.charge), usd(c.billed, 4), usd(c.balance, 4)]));
+  $('bars').replaceChildren(...o.recent.reverse().map(r => { const d = document.createElement('div'); d.style.cssText = `flex:1;max-width:24px;border-radius:3px 3px 0 0;height:${r.mult / 4 * 100}%;background:${r.mult > 2.5 ? 'var(--orange)' : 'var(--green)'}`; d.title = `${r.name}: ${r.mult.toFixed(2)}×, ${r.tokens} tokens, ${usd(r.charge)}`; return d; }));
+  if (o.webhooks.length) $('hooks').textContent = o.webhooks.reverse().map(w => w.t + ' ' + w.type).join(' · ');
+}
+async function invoices() { $('refresh').disabled = true; try { fill($('inv'), (await api('/api/invoices')).map(i => [i.name, usd(i.usage, 2), usd(i.credits_applied, 2), usd(i.due, 2)])); } catch (e) { $('hooks').textContent = e.message; } $('refresh').disabled = false; }
+async function open_() { try { await tick(); } catch (e) { $('lerr').textContent = tok ? e.message : ''; return; } sessionStorage.mfAdmin = tok; $('login').hidden = true; $('app').hidden = false; invoices(); setInterval(() => tick().catch(() => {}), 1000); }
+$('login').onsubmit = e => { e.preventDefault(); tok = $('tok').value.trim(); open_(); };
+$('refresh').onclick = invoices;
+$('add').onsubmit = async e => {
+  e.preventDefault(); const b = $('add').querySelector('button'); b.disabled = true;
+  try {
+    const c = await api('/api/clients', { name: $('name').value, email: $('email').value }); $('add').reset();
+    $('newkey').innerHTML = '<b>Copy this now, the key is shown once.</b><br>API key: <code></code><br>Base URL: <code></code><br>Chat page: <code></code>';
+    [c.api_key, c.base_url, c.chat_url].forEach((v, i) => $('newkey').querySelectorAll('code')[i].textContent = v);
+  } catch (err) { $('newkey').textContent = err.message; }
+  b.disabled = false;
+};
+if (tok) open_();
+</script></body></html>

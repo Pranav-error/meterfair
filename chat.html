@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MeterFair</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0b0d12; --panel:#141821; --line:#252b38; --text:#e7eaf0; --dim:#9aa3b5; --green:#3ddc97; --orange:#ff8a5c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:1200px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+  h1 { font-size:20px; margin:0; } h1 b { color:var(--green); } h2 { font-size:15px; margin:0 0 10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; overflow-x:auto; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .v { font-size:24px; font-weight:700; font-variant-numeric:tabular-nums; } .dim { color:var(--dim); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { text-align:right; padding:7px 8px; border-bottom:1px solid var(--line); white-space:nowrap; } th:first-child,td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; font-size:13px; }
+  input,textarea { background:#10141c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font:inherit; flex:1; min-width:180px; }
+  button { background:none; border:1px solid var(--line); color:var(--text); padding:10px 16px; border-radius:8px; font:inherit; cursor:pointer; }
+  button.go { background:var(--green); border-color:var(--green); color:#062016; font-weight:700; } button:disabled { opacity:.5; cursor:default; }
+  .err { color:var(--orange); } code { overflow-wrap:anywhere; } [hidden] { display:none !important; }
+</style>
+</head><body><main style="max-width:760px">
+<div class="row"><h1>Meter<b>Fair</b></h1><span class="dim" id="who"></span></div>
+<form class="panel row" id="login"><input id="tok" type="password" aria-label="API key" placeholder="Your API key (mf_...)" autocomplete="off"><button class="go">Start</button><span class="err" id="lerr"></span></form>
+<div id="app" hidden style="display:grid;gap:16px">
+  <div class="kpis">
+    <div class="panel"><div class="v" id="mult">–</div><div class="dim">price now, × OpenAI cost</div></div>
+    <div class="panel"><div class="v" id="load">–</div><div class="dim">load right now</div></div>
+    <div class="panel"><div class="v" id="bal">–</div><div class="dim">credit left</div></div>
+  </div>
+  <form class="panel" id="ask"><textarea id="prompt" aria-label="Your question" rows="3" required maxlength="8000" placeholder="Ask anything" style="width:100%"></textarea>
+    <div class="row" style="margin-top:10px"><button class="go">Ask at this price</button><label class="dim"><input type="checkbox" id="wait" style="min-width:0;flex:none"> I can wait for a cheap price (1.6× or less)</label></div></form>
+  <div class="panel" id="out" hidden aria-live="polite"><div id="answer" style="white-space:pre-wrap"></div><p class="dim" id="receipt"></p></div>
+  <div class="panel row"><button id="top">Top up $5 with Stripe</button><span class="dim" id="paid"></span></div>
+</div></main>
+<script>
+const $ = id => document.getElementById(id), usd = (v, d = 6) => '$' + v.toFixed(d);
+let tok = sessionStorage.mfKey || '';
+async function api(path, body, extra = {}) {
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', ...extra }, body: body && JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error.message); return j;
+}
+async function tick() { const m = await api('/v1/me'); $('who').textContent = m.name; $('mult').textContent = m.multiplier.toFixed(2) + '×'; $('load').textContent = Math.round(m.load * 100) + '%'; $('bal').textContent = usd(m.balance_usd, 4); }
+async function open_() { try { await tick(); } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
+$('login').onsubmit = e => { e.preventDefault(); tok = $('tok').value.trim(); open_(); };
+$('ask').onsubmit = async e => {
+  e.preventDefault(); const b = $('ask').querySelector('button'); b.disabled = true; $('out').hidden = false; $('answer').textContent = $('wait').checked ? 'Waiting for a cheap price…' : 'Running…'; $('receipt').textContent = '';
+  try {
+    const h = $('wait').checked ? { 'X-Meterfair-Max-Multiplier': '1.6' } : { 'X-Meterfair-Quote': (await api('/v1/quote')).quote_id };
+    const r = await api('/v1/chat/completions', { messages: [{ role: 'user', content: $('prompt').value }] }, h), m = r.meterfair;
+    $('answer').textContent = r.choices[0].message.content;
+    $('receipt').textContent = `${r.usage.total_tokens} tokens · OpenAI cost ${usd(m.openai_cost_usd)} × ${m.multiplier.toFixed(2)} = charged ${usd(m.charged_usd)}` + (m.waited_s >= 1 ? ` · waited ${m.waited_s} s` : '');
+  } catch (err) { $('answer').textContent = err.message; }
+  b.disabled = false; tick().catch(() => {});
+};
+$('top').onclick = async () => { $('top').disabled = true; try { location.href = (await api('/v1/topup', { usd: 5 })).url; } catch (e) { $('paid').textContent = e.message; $('top').disabled = false; } };
+if (new URLSearchParams(location.search).has('paid')) $('paid').textContent = 'Payment done. Credit appears once Stripe confirms it.';
+if (tok) open_();
+</script></body></html>

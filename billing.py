@@ -37,7 +37,7 @@ def save(s):
     STATE.write_text(json.dumps(s, indent=2))
 
 
-def setup(credit_usd=2.00):
+def setup(credit_usd=1.00):
     """Idempotent: creates whatever is missing."""
     s = state()
     if "meter" not in s:
@@ -62,7 +62,8 @@ def setup(credit_usd=2.00):
         c = s["customers"].get(name)
         if c:
             continue
-        cust = stripe.Customer.create(name=name, metadata={"app": "meterfair"})
+        email = name.split()[0].lower() + "@example.com"   # send_invoice needs an email
+        cust = stripe.Customer.create(name=name, email=email, metadata={"app": "meterfair"})
         sub = stripe.Subscription.create(
             customer=cust.id, items=[{"price": s["price"]}],
             collection_method="send_invoice", days_until_due=7,
@@ -112,7 +113,7 @@ def credit_balance(customer_name):
 
 def invoice_preview(customer_name):
     c = state()["customers"][customer_name]
-    inv = stripe.Invoice.create_preview(customer=c["id"], subscription=c["subscription"])
+    inv = stripe.Invoice.create_preview(customer=c["id"], subscription=c["subscription"]).to_dict()
     credits = sum(x["amount"] for x in (inv.get("total_pretax_credit_amounts") or []))
     return {"subtotal": inv["subtotal"] / 100, "credits_applied": credits / 100,
             "amount_due": inv["amount_due"] / 100, "lines": [

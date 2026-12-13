@@ -1,6 +1,7 @@
 """python server.py  ->  http://localhost:8000   (stdlib server, Stripe SDK only dependency)"""
 import json
 import os
+import threading
 import time
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,9 +16,18 @@ LIVE = billing.load_env()
 WEBHOOK_LOG = []
 
 
-@lru_cache(maxsize=8)
-def report(mode, pricing):
-    return json.dumps(engine.run(mode, 20, pricing))
+DAY_SECONDS = 120   # one simulated day = 2 real minutes, so the live quote visibly moves
+
+
+@lru_cache(maxsize=16)
+def report(mode, pricing, shift):
+    return json.dumps(engine.run(mode, pricing, shift))
+
+
+def warm():
+    for shift in (False, True):
+        for pricing in ("live", "flat", "window"):
+            report("threshold", pricing, shift)
 
 
 class H(BaseHTTPRequestHandler):
@@ -41,10 +51,15 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, (Path(__file__).parent / "index.html").read_bytes(), "text/html")
             if path == "/api/run":
                 mode = q.get("mode", "threshold")
-                pricing = q.get("pricing", "concurrency")
-                if mode not in ("threshold", "lottery") or pricing not in ("concurrency", "flat"):
+                pricing = q.get("pricing", "live")
+                if mode not in ("threshold", "lottery") or pricing not in ("live", "flat", "window"):
                     return self._send(400, {"error": "bad mode/pricing"})
-                return self._send(200, report(mode, pricing))
+                return self._send(200, report(mode, pricing, q.get("shift") == "1"))
+            if path == "/api/quote":
+                t = int((time.time() % DAY_SECONDS) / DAY_SECONDS * engine.TICKS)
+                qt = engine.quote(t)
+                qt.update(quote_id=f"q_{int(time.time())}_{t}", expires_in_s=30)
+                return self._send(200, qt)
             if path == "/api/status":
                 s = billing.state()
                 return self._send(200, {"live": LIVE, "setup": bool(s.get("customers")),
@@ -108,4 +123,5 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
     print(f"meterfair on http://localhost:{port}  (Stripe {'LIVE sandbox' if LIVE else 'DRY-RUN: no key'})")
+    threading.Thread(target=warm, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

@@ -1,69 +1,86 @@
-"""Concurrency-aware cost attribution + statistical settlement. Pure Python, no Stripe.
+"""Live load-based pricing + statistical settlement. Pure Python, no Stripe.
 
-Cost model (decode on one GPU): one forward step serves the whole batch.
-  step_cost(b) = ALPHA + BETA*b      ALPHA = weight load (shared), BETA = per-sequence KV work
-  token cost at batch b = step_cost(b)/b = ALPHA/b + BETA
-So a token's true cost depends on what it is batched with. Flat per-token pricing ignores that.
+Price of a token depends on GPU load u (0..1) at the moment it runs:
+  price(u) = FLOOR + CONGESTION * u**2
+FLOOR      = marginal cost when GPUs are idle anyway (energy + KV memory): near zero.
+CONGESTION = opportunity cost of a scarce batch slot: grows as the GPU fills up.
+Compared against flat per-token (OpenAI-style) and fixed peak/off-peak windows (DeepSeek-style).
+All three are calibrated revenue-neutral on baseline traffic, so differences are pure fairness.
 """
 import math
 import random
 
-# $2.50/GPU-hour, 25 ms decode step -> ~$1.74e-5 per step. BETA = 1% of ALPHA per sequence.
-ALPHA = 2.50 / 3600 * 0.025
-BETA = ALPHA * 0.01
-MARKUP = 1.5            # price = marginal cost x markup
-UNIT_USD = 0.0001       # 1 Stripe meter unit = 1/100 of a cent
-TICKS = 1000
-TOKENS = 1_000_000      # nano-usage events (one per generated token)
+FLOOR = 0.40e-6          # $ per token at idle (~$0.40 / 1M tokens)
+CONGESTION = 9.0e-6      # extra $ per token at a full GPU (~$9.40 / 1M at peak)
+UNIT_USD = 0.0001        # 1 Stripe meter unit = 1/100 of a cent
+TICKS = 1000             # one simulated day
+TOKENS = 1_000_000       # nano-usage events (one per generated token)
+PEAK_HOURS = (9, 18)     # time-window pricing: 09:00-18:00 is "peak"
 
 CUSTOMERS = {
-    # name: (share of traffic, when they send: "peak" = with everyone else, "offpeak" = alone)
+    # name: (share of tokens, traffic profile)
     "Acme Chat (peak hours)": (0.45, "peak"),
     "Globex Agents (steady)": (0.35, "steady"),
-    "Initech Batch (off-peak)": (0.20, "offpeak"),
+    "Initech Batch (flexible)": (0.20, "flexible"),
 }
+FLEXIBLE = "Initech Batch (flexible)"
 
 
-def batch_size(t):
-    """Platform-wide concurrent sequences on the GPU at tick t: a daily load wave, 1..64."""
-    day = 0.5 - 0.5 * math.cos(2 * math.pi * t / TICKS)   # 0 at night, 1 at midday
-    return max(1, round(1 + 63 * day))
-
-
-def token_price(b):
-    return (ALPHA / b + BETA) * MARKUP
-
-
-def weight(profile, t):
+def load(t):
+    """Platform-wide GPU utilisation at tick t: daily wave, 0.05 at night to 0.98 at midday."""
     day = 0.5 - 0.5 * math.cos(2 * math.pi * t / TICKS)
-    return {"peak": day ** 2, "steady": 1.0, "offpeak": (1 - day) ** 2}[profile] + 1e-3
+    return 0.05 + 0.93 * day
 
 
-def simulate(seed=7):
-    """Yield (tick, customer, cost_usd) for every token. Deterministic for a seed."""
+def hour(t):
+    return 24 * t / TICKS
+
+
+def live_price(u):
+    return FLOOR + CONGESTION * u * u
+
+
+def weight(profile, t, shift):
+    u = load(t)
+    if profile == "peak":
+        return u ** 2 + 1e-3
+    if profile == "flexible" and shift:
+        return (live_price(0.05) / live_price(u)) ** 3   # moves work to where the quote is cheap
+    return 1.0
+
+
+def simulate(seed=7, shift=False):
+    """Return [(tick, customer)] for every token, sorted by time."""
     rng = random.Random(seed)
+    events = []
     for name, (share, profile) in CUSTOMERS.items():
-        n = round(TOKENS * share)
-        w = [weight(profile, t) for t in range(TICKS)]
-        ticks = sorted(rng.choices(range(TICKS), weights=w, k=n))
-        for t in ticks:
-            yield t, name, token_price(batch_size(t))
+        w = [weight(profile, t, shift) for t in range(TICKS)]
+        events += [(t, name) for t in rng.choices(range(TICKS), weights=w, k=round(TOKENS * share))]
+    events.sort()
+    return events
 
 
-def flat_rate(events):
-    """Revenue-neutral flat per-token price: same total revenue, one price for every token."""
-    return sum(c for _, _, c in events) / len(events)
+def price_table(seed=7):
+    """Per-tick price for each pricing model, calibrated revenue-neutral on baseline traffic."""
+    base = simulate(seed, shift=False)
+    live = [live_price(load(t)) for t in range(TICKS)]
+    total = sum(live[t] for t, _ in base)
+    flat = total / len(base)
+    peak_n = sum(1 for t, _ in base if PEAK_HOURS[0] <= hour(t) < PEAK_HOURS[1])
+    # window: peak price = 2x off-peak (DeepSeek's ratio), scaled so revenue matches
+    off = total / (2 * peak_n + (len(base) - peak_n))
+    window = [2 * off if PEAK_HOURS[0] <= hour(t) < PEAK_HOURS[1] else off for t in range(TICKS)]
+    return {"live": live, "flat": [flat] * TICKS, "window": window}
 
 
 class Settler:
     """Per-customer settlement. Turns millions of sub-cent costs into a few Stripe meter events.
 
-    threshold: keep an exact running balance; emit `threshold` units each time it is crossed.
-               Error per customer is always < one threshold; final flush rounds the remainder
-               randomly (unbiased).
-    lottery:   stateless Micali-Rivest style: each event of value v emits `threshold` units with
-               probability v/threshold. Unbiased (E[billed] = actual) with no balance to keep,
-               so it works across distributed edge nodes; variance shrinks as settlements grow.
+    threshold: exact running balance; emit `threshold` units each time it is crossed, randomized
+               rounding of the leftover at period close (unbiased, < 1 unit off per customer).
+    lottery:   stateless Micali-Rivest style: an event worth v units emits T units with
+               probability v/T. E[billed] = actual with no shared balance, so independent
+               inference nodes can settle on their own. Variance falls as settlements grow.
     """
 
     def __init__(self, mode, threshold_units, seed=11):
@@ -72,7 +89,6 @@ class Settler:
         self.balance = {}
 
     def add(self, customer, cost_usd):
-        """Returns units to settle now (0 if nothing)."""
         units = cost_usd / UNIT_USD
         if self.mode == "lottery":
             return self.T if self.rng.random() < units / self.T else 0
@@ -85,7 +101,6 @@ class Settler:
         return out
 
     def flush(self):
-        """End of period: randomized rounding of what is left. Unbiased, at most one unit off."""
         out = {}
         for c, bal in self.balance.items():
             whole = math.floor(bal)
@@ -94,74 +109,84 @@ class Settler:
         return out
 
 
-def run(mode="threshold", target_settlements=20, pricing="concurrency", seed=7):
-    """Full simulated billing period. Returns a JSON-able report plus the settlement list."""
-    events = list(simulate(seed))
-    flat = flat_rate(events)
-    actual_total = sum(c for _, _, c in events)
+def run(mode="threshold", pricing="live", shift=False, target_settlements=20, seed=7):
+    assert pricing in ("live", "flat", "window")
+    prices = price_table(seed)
+    events = simulate(seed, shift)
+    p = prices[pricing]
+    actual_total = sum(p[t] for t, _ in events)
     T = max(1, round(actual_total / UNIT_USD / target_settlements))
     s = Settler(mode, T, seed=seed + 1000)
 
-    per = {c: {"tokens": 0, "actual": 0.0, "flat": 0.0, "billed_units": 0} for c in CUSTOMERS}
+    per = {c: {"tokens": 0, "live": 0.0, "flat": 0.0, "window": 0.0, "billed_units": 0} for c in CUSTOMERS}
     settlements, series = [], []
-    cum_actual = cum_flat = 0.0
+    cum = {"live": 0.0, "flat": 0.0, "window": 0.0}
     cum_billed = 0
     step = max(1, len(events) // 400)
-    for i, (t, c, cost) in enumerate(events_by_time(events)):
-        charge = cost if pricing == "concurrency" else flat
-        p = per[c]
-        p["tokens"] += 1
-        p["actual"] += cost
-        p["flat"] += flat
-        cum_actual += cost
-        cum_flat += flat
-        units = s.add(c, charge)
+    for i, (t, c) in enumerate(events):
+        pc = per[c]
+        pc["tokens"] += 1
+        for k in cum:
+            pc[k] += prices[k][t]
+            cum[k] += prices[k][t]
+        units = s.add(c, p[t])
         if units:
-            p["billed_units"] += units
+            pc["billed_units"] += units
             cum_billed += units
-            settlements.append({"i": i, "tick": t, "customer": c, "units": units})
+            settlements.append({"i": i, "tick": t, "customer": c, "units": units, "load": round(load(t), 2)})
         if i % step == 0:
-            series.append([i, round(cum_actual, 6), round(cum_billed * UNIT_USD, 6), round(cum_flat, 6), batch_size(t)])
+            series.append([i, round(cum["live"], 6), round(cum_billed * UNIT_USD, 6),
+                           round(cum["flat"], 6), round(cum["window"], 6), round(load(t), 3)])
     if mode == "threshold":
         for c, units in s.flush().items():
             if units:
                 per[c]["billed_units"] += units
                 cum_billed += units
                 settlements.append({"i": len(events), "tick": TICKS, "customer": c, "units": units, "flush": True})
-    series.append([len(events), round(cum_actual, 6), round(cum_billed * UNIT_USD, 6), round(cum_flat, 6), batch_size(TICKS - 1)])
-
-    for p in per.values():
-        p["billed"] = p["billed_units"] * UNIT_USD
-        p["flat_vs_actual"] = p["flat"] / p["actual"]
+    series.append([len(events), round(cum["live"], 6), round(cum_billed * UNIT_USD, 6),
+                   round(cum["flat"], 6), round(cum["window"], 6), round(load(TICKS - 1), 3)])
+    for pc in per.values():
+        pc["billed"] = pc["billed_units"] * UNIT_USD
+    peak_util = max(load(t) for t in range(TICKS))
     return {
-        "mode": mode, "pricing": pricing, "events": len(events), "threshold_units": T,
-        "threshold_usd": T * UNIT_USD, "settlements": settlements, "series": series,
-        "actual_usd": actual_total, "billed_usd": cum_billed * UNIT_USD, "flat_price_per_token": flat,
-        "per_customer": per,
-        "price_range": [token_price(64), token_price(1)],
+        "mode": mode, "pricing": pricing, "shift": shift, "events": len(events),
+        "threshold_units": T, "threshold_usd": T * UNIT_USD, "settlements": settlements,
+        "series": series, "actual_usd": actual_total, "billed_usd": cum_billed * UNIT_USD,
+        "per_customer": per, "price_range": [live_price(0.05), live_price(peak_util)],
+        "flat_price": prices["flat"][0], "window_prices": [min(prices["window"]), max(prices["window"])],
     }
 
 
-def events_by_time(events):
-    return sorted(events, key=lambda e: e[0])
+def quote(t):
+    """Live price quote at tick t, per 1M tokens."""
+    u = load(t)
+    return {"load": round(u, 3), "usd_per_m": round(live_price(u) * 1e6, 4), "hour": round(hour(t), 2)}
 
 
 if __name__ == "__main__":
-    r = run("threshold")
+    r = run()
     err = abs(r["billed_usd"] - r["actual_usd"])
     assert len(r["settlements"]) <= 30, len(r["settlements"])
-    assert err < len(CUSTOMERS) * 2 * UNIT_USD, err          # threshold: off by < 1 unit per customer
-    for c, p in r["per_customer"].items():
-        assert abs(p["billed"] - p["actual"]) < 2 * UNIT_USD, (c, p)
-    # off-peak customer runs alone on the GPU: true cost much higher than flat says
-    assert r["per_customer"]["Initech Batch (off-peak)"]["flat_vs_actual"] < 1
-    assert r["per_customer"]["Acme Chat (peak hours)"]["flat_vs_actual"] > 1
-    # lottery: unbiased on average across seeds
-    tot = [run("lottery", 200, seed=k)["billed_usd"] / r["actual_usd"] for k in range(5)]
-    assert 0.85 < sum(tot) / len(tot) < 1.15, tot
+    for c, pc in r["per_customer"].items():
+        assert abs(pc["billed"] - pc["live"]) < 2 * UNIT_USD, (c, pc)
+    # revenue-neutral calibration on baseline traffic
+    tot = {k: sum(pc[k] for pc in r["per_customer"].values()) for k in ("live", "flat", "window")}
+    assert abs(tot["flat"] / tot["live"] - 1) < 1e-9 and abs(tot["window"] / tot["live"] - 1) < 1e-9, tot
+    # peak-hour traffic pays more under live pricing than under flat; flexible work saves by shifting
+    acme = r["per_customer"]["Acme Chat (peak hours)"]
+    assert acme["live"] > acme["flat"]
+    sh = run(shift=True)
+    ini0, ini1 = r["per_customer"][FLEXIBLE]["live"], sh["per_customer"][FLEXIBLE]["live"]
+    assert ini1 < 0.5 * ini0, (ini0, ini1)
+    # lottery is unbiased on average
+    ratios = [run("lottery", target_settlements=200, seed=k)["billed_usd"] / run("lottery", target_settlements=200, seed=k)["actual_usd"] for k in range(3)]
+    assert 0.85 < sum(ratios) / len(ratios) < 1.15, ratios
+
     print(f"{r['events']:,} events -> {len(r['settlements'])} settlements; actual ${r['actual_usd']:.4f} billed ${r['billed_usd']:.4f}")
     lo, hi = r["price_range"]
-    print(f"per-token true price ranges {hi/lo:.0f}x between batch 1 and 64")
-    for c, p in r["per_customer"].items():
-        print(f"  {c:28s} actual ${p['actual']:.4f}  flat ${p['flat']:.4f}  flat/actual {p['flat_vs_actual']:.2f}x")
-    print("lottery billed/actual over 5 seeds:", [round(x, 3) for x in tot])
+    print(f"live price ${lo*1e6:.2f}/M at night .. ${hi*1e6:.2f}/M at peak ({hi/lo:.0f}x); flat ${r['flat_price']*1e6:.2f}/M; "
+          f"window ${r['window_prices'][0]*1e6:.2f}/${r['window_prices'][1]*1e6:.2f}")
+    for c, pc in r["per_customer"].items():
+        print(f"  {c:28s} flat ${pc['flat']:.4f}  window ${pc['window']:.4f}  live ${pc['live']:.4f}")
+    print(f"Initech shifting to cheap quotes: live ${ini0:.4f} -> ${ini1:.4f} ({(1-ini1/ini0)*100:.0f}% cheaper)")
+    print("lottery billed/actual:", [round(x, 3) for x in ratios])

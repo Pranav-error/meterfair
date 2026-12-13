@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { --bg:#0b0d12; --panel:#141821; --line:#252b38; --text:#e7eaf0; --dim:#8a93a6;
-          --actual:#7aa2ff; --billed:#3ddc97; --flat:#ff8a5c; --batch:#2a3142; }
+          --actual:#7aa2ff; --billed:#3ddc97; --flat:#ff8a5c; --batch:#2a3142; --window:#c38bff; }
   * { box-sizing: border-box; }
   body { margin:0; font:14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
   header { padding:18px 28px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
@@ -51,7 +51,7 @@
 <body>
 <header>
   <h1>Meter<b>Fair</b></h1>
-  <p>1,000,000 sub-cent AI usage events → ~20 Stripe meter events, priced by real GPU cost.</p>
+  <p>Every AI request priced by live GPU load, quoted upfront, settled on Stripe: 1,000,000 events → ~20 meter events.</p>
   <span id="pill" class="pill">checking Stripe…</span>
 </header>
 <main>
@@ -63,34 +63,43 @@
           <button data-v="lottery" aria-pressed="false">Lottery (Micali–Rivest)</button>
         </div>
         <div class="seg" id="pricing" role="group" aria-label="Pricing">
-          <button data-v="concurrency" aria-pressed="true">Concurrency-aware price</button>
+          <button data-v="live" aria-pressed="true">Live load price</button>
+          <button data-v="window" aria-pressed="false">Peak/off-peak window</button>
           <button data-v="flat" aria-pressed="false">Flat per-token</button>
         </div>
+        <label style="color:var(--dim)"><input type="checkbox" id="shift"> Initech follows cheap quotes</label>
         <button class="go" id="run">▶ Run billing period</button>
         <button class="ghost" id="setup" hidden>Set up Stripe objects</button>
       </div>
       <div class="kpis">
         <div class="kpi"><div class="v" id="k-events">0</div><div class="l">usage events metered</div></div>
         <div class="kpi"><div class="v" id="k-stripe">0</div><div class="l">Stripe meter events</div></div>
-        <div class="kpi"><div class="v" id="k-actual">$0</div><div class="l">true GPU cost (priced)</div></div>
+        <div class="kpi"><div class="v" id="k-actual">$0</div><div class="l">owed at selected price</div></div>
         <div class="kpi"><div class="v" id="k-billed">$0</div><div class="l">billed via Stripe</div></div>
         <div class="kpi"><div class="v" id="k-err">–</div><div class="l">billed vs true</div></div>
       </div>
       <canvas id="chart" width="1600" height="680" aria-label="Cumulative true cost vs billed vs flat-rate"></canvas>
       <div class="legend">
-        <span><i style="background:var(--actual)"></i>true cost (concurrency-aware)</span>
-        <span><i style="background:var(--billed)"></i>billed through Stripe Meter</span>
+        <span><i style="background:var(--actual)"></i>live load price</span>
+        <span><i style="background:var(--window)"></i>peak/off-peak window</span>
         <span><i style="background:var(--flat)"></i>flat per-token</span>
-        <span><i style="background:var(--batch);height:8px"></i>GPU batch size (1→64)</span>
+        <span><i style="background:var(--billed)"></i>billed through Stripe Meter</span>
+        <span><i style="background:var(--batch);height:8px"></i>GPU load (00:00→24:00)</span>
       </div>
     </div>
     <div class="panel" style="margin-top:18px">
-      <h2>Who pays what: flat per-token vs real cost</h2>
-      <table id="cust"><thead><tr><th>Customer</th><th>Tokens</th><th>True cost</th><th>Billed</th><th>Flat rate</th><th>Flat ÷ true</th></tr></thead><tbody></tbody></table>
+      <h2>Who pays what under each pricing</h2>
+      <table id="cust"><thead><tr><th>Customer</th><th>Tokens</th><th>Flat</th><th>Window</th><th>Live load</th><th>Billed on Stripe</th><th>Live vs flat</th></tr></thead><tbody></tbody></table>
       <p class="note" id="explain"></p>
     </div>
   </section>
   <aside class="side">
+    <div class="panel"><h2>Live quote (1 day = 2 min)</h2>
+      <div style="display:flex;justify-content:space-between;align-items:baseline">
+        <div class="kpi" style="flex:1;margin-right:8px"><div class="v" id="q-price">–</div><div class="l">per 1M tokens, now</div></div>
+        <div class="kpi" style="flex:1"><div class="v" id="q-load">–</div><div class="l">GPU load · <span id="q-hour"></span></div></div>
+      </div>
+      <p class="note">Requests get this price before they run (<code>GET /api/quote</code>, valid 30 s). Flexible jobs wait for a cheap quote.</p></div>
     <div class="panel"><h2>Stripe meter events</h2><div class="log" id="log"><div style="color:var(--dim)">Run a period to settle.</div></div></div>
     <div class="panel"><h2>Invoice preview + credit grants</h2><div id="inv"><small style="color:var(--dim)">Appears after a run.</small></div>
       <button class="ghost" id="refresh" style="margin-top:8px">Refresh from Stripe</button></div>
@@ -100,14 +109,17 @@
 <script>
 const $ = s => document.querySelector(s);
 const money = (v, d = 4) => '$' + v.toFixed(d);
-let live = false, running = false;
+const COL = { live: 1, flat: 3, window: 4 };   // series: [i, live, billed, flat, window, load]
+let live = false, running = false, last;
 
 for (const g of ['#mode', '#pricing']) $(g).addEventListener('click', e => {
   if (!e.target.dataset.v || running) return;
   $(g).querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === e.target));
   preview();
 });
+$('#shift').onchange = () => { if (!running) preview(); };
 const sel = g => $(g).querySelector('[aria-pressed=true]').dataset.v;
+const runUrl = () => `/api/run?mode=${sel('#mode')}&pricing=${sel('#pricing')}&shift=${$('#shift').checked ? 1 : 0}`;
 
 async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
@@ -127,17 +139,17 @@ $('#setup').onclick = async () => { $('#setup').disabled = true; try { await api
 
 const cv = $('#chart'), ctx = cv.getContext('2d');
 function draw(r, upto) {
-  const W = cv.width, H = cv.height, P = 60;
+  const W = cv.width, H = cv.height, P = 70;
   ctx.clearRect(0, 0, W, H);
-  const S = r.series, maxI = S[S.length - 1][0];
-  const maxY = Math.max(...S.map(p => Math.max(p[1], p[2], p[3]))) * 1.05;
+  const S = r.series, maxI = S.at(-1)[0];
+  const maxY = Math.max(...S.map(p => Math.max(p[1], p[2], p[3], p[4]))) * 1.05;
   const x = i => P + (W - P - 20) * i / maxI, y = v => H - P - (H - P - 20) * v / maxY;
   ctx.font = '22px system-ui'; ctx.fillStyle = '#8a93a6'; ctx.strokeStyle = '#252b38'; ctx.lineWidth = 1;
   for (let k = 0; k <= 4; k++) { const v = maxY * k / 4; ctx.beginPath(); ctx.moveTo(P, y(v)); ctx.lineTo(W - 20, y(v)); ctx.stroke(); ctx.fillText('$' + v.toFixed(2), 4, y(v) + 7); }
-  ctx.fillText('usage events →', W - 190, H - 18);
+  ctx.fillText('usage events through the day →', W - 340, H - 18);
   const pts = S.filter(p => p[0] <= upto);
   ctx.fillStyle = '#2a3142';
-  for (const p of pts) { const h = (H - P - 20) * 0.35 * p[4] / 64; ctx.fillRect(x(p[0]), H - P - h, 4, h); }
+  for (const p of pts) { const h = (H - P - 20) * 0.4 * p[5]; ctx.fillRect(x(p[0]), H - P - h, 4, h); }
   const line = (k, color, dash, step) => {
     ctx.beginPath(); ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = 4;
     pts.forEach((p, n) => {
@@ -147,41 +159,39 @@ function draw(r, upto) {
     });
     ctx.stroke(); ctx.setLineDash([]);
   };
-  line(3, '#ff8a5c', [12, 10]); line(1, '#7aa2ff', []); line(2, '#3ddc97', [], true);
+  line(3, '#ff8a5c', [12, 10]); line(4, '#c38bff', [4, 8]); line(1, '#7aa2ff', []); line(2, '#3ddc97', [], true);
   ctx.fillStyle = '#3ddc97';
-  for (const s of r.settlements) if (s.i <= upto) { const p = S.find(q => q[0] >= s.i) || S[S.length - 1]; ctx.beginPath(); ctx.arc(x(p[0]), y(p[2]), 6, 0, 7); ctx.fill(); }
+  for (const s of r.settlements) if (s.i <= upto) { const p = S.find(q => q[0] >= s.i) || S.at(-1); ctx.beginPath(); ctx.arc(x(p[0]), y(p[2]), 6, 0, 7); ctx.fill(); }
 }
 
 function table(r) {
-  const rows = Object.entries(r.per_customer).map(([c, p]) => {
-    const ratio = p.flat_vs_actual, cls = ratio > 1.05 ? 'over' : ratio < 0.95 ? 'under' : '';
-    return `<tr><td>${c}</td><td>${p.tokens.toLocaleString()}</td><td>${money(p.actual)}</td><td>${money(p.billed)}</td><td>${money(p.flat)}</td><td class="${cls}">${ratio.toFixed(2)}×</td></tr>`;
-  });
-  $('#cust tbody').innerHTML = rows.join('');
+  $('#cust tbody').innerHTML = Object.entries(r.per_customer).map(([c, p]) => {
+    const d = (p.live / p.flat - 1) * 100, cls = d > 5 ? 'over' : d < -5 ? 'under' : '';
+    return `<tr><td>${c}</td><td>${p.tokens.toLocaleString()}</td><td>${money(p.flat)}</td><td>${money(p.window)}</td><td>${money(p.live)}</td><td>${money(p.billed)}</td><td class="${cls}">${d > 0 ? '+' : ''}${d.toFixed(0)}%</td></tr>`;
+  }).join('');
   const [lo, hi] = r.price_range;
-  $('#explain').textContent = `One GPU step serves the whole batch, so a token's real cost runs ${(hi / lo).toFixed(0)}× higher alone (batch 1) than in a full batch of 64. ` +
-    `Flat per-token pricing hides that: peak-hour traffic rides full batches but pays the average; off-peak jobs get the GPU to themselves and are subsidised.` +
-    (r.pricing === 'flat' ? ' Billing is set to FLAT now, so "Billed" follows the flat column.' : '');
+  $('#explain').textContent = `Live price runs $${(lo * 1e6).toFixed(2)}/M tokens when GPUs idle at night to $${(hi * 1e6).toFixed(2)}/M at midday peak (${(hi / lo).toFixed(0)}×). ` +
+    `Flat ($${(r.flat_price * 1e6).toFixed(2)}/M) and peak/off-peak windows ($${(r.window_prices[0] * 1e6).toFixed(2)} / $${(r.window_prices[1] * 1e6).toFixed(2)}) are calibrated to the same total revenue: ` +
+    `peak-hour traffic is under-charged for the scarcity it causes, flexible work over-charged for idle capacity.` +
+    (r.shift ? ' Initech now waits for cheap quotes: its work moves into idle hours.' : '');
 }
 
-let last;
-async function preview() { last = await api(`/api/run?mode=${sel('#mode')}&pricing=${sel('#pricing')}`); draw(last, last.series.at(-1)[0]); table(last); kpis(last, last.series.at(-1)[0], null); }
+async function preview() { last = await api(runUrl()); const end = last.series.at(-1)[0]; draw(last, end); table(last); kpis(last, end, null); }
 
 function kpis(r, upto, sent) {
-  const p = r.series.findLast(q => q[0] <= upto) || r.series[0];
+  const p = r.series.findLast(q => q[0] <= upto) || r.series[0], owed = p[COL[r.pricing]];
   $('#k-events').textContent = Math.min(upto, r.events).toLocaleString();
   $('#k-stripe').textContent = sent ?? r.settlements.length;
-  $('#k-actual').textContent = money(p[1]);
-  $('#k-billed').textContent = money(r.pricing === 'flat' ? p[2] : p[2]);
-  const target = r.pricing === 'flat' ? p[3] : p[1];
-  $('#k-err').textContent = upto >= r.events ? ((p[2] / target - 1) * 100).toFixed(3) + '%' : `≤ ${money(r.threshold_usd, 2)} in flight`;
+  $('#k-actual').textContent = money(owed);
+  $('#k-billed').textContent = money(p[2]);
+  $('#k-err').textContent = upto >= r.events ? ((p[2] / owed - 1) * 100).toFixed(3) + '%' : `≤ ${money(r.threshold_usd, 2)} in flight`;
 }
 
 function alertLog(e) { $('#log').insertAdjacentHTML('afterbegin', `<div style="color:#ff8a5c">error: ${String(e.message || e)}</div>`); }
 
 $('#run').onclick = async () => {
   running = true; $('#run').disabled = true; $('#log').innerHTML = '';
-  const r = await api(`/api/run?mode=${sel('#mode')}&pricing=${sel('#pricing')}`); last = r; table(r);
+  const r = await api(runUrl()); last = r; table(r);
   const maxI = r.series.at(-1)[0], dur = 12000, t0 = performance.now();
   let next = 0, sent = 0, queue = Promise.resolve();
   await new Promise(done => {
@@ -193,7 +203,7 @@ $('#run').onclick = async () => {
           try {
             const res = await api('/api/meter', { customer: s.customer, units: s.units });
             sent++;
-            $('#log').insertAdjacentHTML('afterbegin', `<div>#${sent} ${s.customer.split(' ')[0]} · ${s.units.toLocaleString()} units (${money(s.units * 1e-4, 2)}) · ${res.live ? res.id.slice(0, 8) + '…' : 'dry-run'}${s.flush ? ' · period close' : ''}</div>`);
+            $('#log').insertAdjacentHTML('afterbegin', `<div>#${sent} ${s.customer.split(' ')[0]} · ${money(s.units * 1e-4, 2)}${s.load != null ? ' · load ' + Math.round(s.load * 100) + '%' : ''} · ${res.live ? res.id.slice(0, 8) + '…' : 'dry-run'}${s.flush ? ' · period close' : ''}</div>`);
           } catch (e) { alertLog(e); }
         });
       }
@@ -226,14 +236,18 @@ $('#inv').addEventListener('click', async e => {
   invoices();
 });
 
-async function hooks() {
+async function poll() {
   try {
+    const q = await api('/api/quote');
+    $('#q-price').textContent = '$' + q.usd_per_m.toFixed(2);
+    $('#q-load').textContent = Math.round(q.load * 100) + '%';
+    $('#q-hour').textContent = String(Math.floor(q.hour)).padStart(2, '0') + ':' + String(Math.floor(q.hour % 1 * 60)).padStart(2, '0');
     const h = await api('/api/webhooks');
     if (h.length) $('#hooks').innerHTML = h.reverse().map(w => `<div>${w.t} · ${w.type}</div>`).join('');
   } catch {}
 }
-setInterval(hooks, 2000);
-status().then(preview);
+setInterval(poll, 1000);
+status().then(preview).then(() => live && invoices());
 </script>
 </body>
 </html>

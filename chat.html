@@ -21,7 +21,7 @@
 </style>
 </head><body><main style="max-width:760px">
 <div class="row"><h1>Meter<b>Fair</b></h1><span class="dim" id="who"></span></div>
-<div class="panel" id="intro"><h2>AI requests priced by live load, billed with Stripe</h2><p style="margin:0 0 12px">Each request costs less when the system is quiet and more when it is busy. Set a maximum price once: urgent work runs now, flexible work waits for a cheaper moment.</p>
+<div class="panel" id="intro"><h2>AI requests priced by live load, billed with Stripe</h2><p style="margin:0 0 12px">Each request costs less when the system is quiet and more when it is busy. You choose: urgent work runs now, and work that can wait gets a cheaper price.</p>
   <div class="row"><button class="go" id="trial">Try it free</button><span class="dim">$1 of credit, no sign-up. Stripe sandbox, so no real money moves.</span></div></div>
 <form class="panel row" id="login"><input id="tok" type="password" aria-label="API key" placeholder="Already have an API key? (mf_...)" autocomplete="off"><button class="go">Start</button><span class="err" id="lerr"></span></form>
 <div id="app" hidden style="display:grid;gap:16px">
@@ -30,8 +30,8 @@
     <div class="panel"><div class="v" id="load">–</div><div class="dim">load right now</div></div>
     <div class="panel"><div class="v" id="bal">–</div><div class="dim">credit left</div></div>
   </div>
-  <div class="panel row"><label for="limit">My maximum price</label>
-    <select id="limit" style="background:#10141c;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit"><option value="">No limit: always run now</option><option value="1.6">1.6×: wait when busy, pay less</option><option value="2.5">2.5×: wait only at peak</option></select><span class="dim" id="saved">Applies to every request from this key.</span></div>
+  <div class="panel row"><label for="limit">How soon do you need answers?</label>
+    <select id="limit" style="background:#10141c;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit"><option value="">Urgent: run now</option><option value="1.6">Can wait: pay less</option></select><span class="dim" id="saved"></span></div>
   <form class="panel" id="ask"><textarea id="prompt" aria-label="Your question" rows="3" required maxlength="8000" placeholder="Ask anything" style="width:100%"></textarea>
     <div class="row" style="margin-top:10px"><button class="go">Ask</button></div></form>
   <div class="panel" id="out" hidden aria-live="polite"><div id="answer" style="white-space:pre-wrap"></div><p class="dim" id="receipt"></p></div>
@@ -45,10 +45,11 @@ async function api(path, body, extra = {}) {
   const j = await r.json(); if (!r.ok) throw new Error(j.error.message); return j;
 }
 async function tick() { const m = await api('/v1/me'); $('who').textContent = m.name; $('mult').textContent = m.multiplier.toFixed(2) + '×'; $('load').textContent = Math.round(m.load * 100) + '%'; $('bal').textContent = usd(m.balance_usd); }
-async function open_() { try { await tick(); const lim = (await api('/v1/me')).max_multiplier ?? ''; if (![...$('limit').options].some(o => o.value === String(lim))) $('limit').add(new Option(lim + '×', lim)); $('limit').value = lim; } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = $('intro').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
+async function open_() { try { await tick(); const lim = (await api('/v1/me')).max_multiplier ?? ''; if (![...$('limit').options].some(o => o.value === String(lim))) $('limit').add(new Option('Can wait: up to ' + lim + '× model cost', lim)); $('limit').value = lim; $('saved').textContent = explain(); } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = $('intro').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
 $('trial').onclick = async () => { $('trial').disabled = true; $('lerr').textContent = ''; try { tok = (await api('/v1/trial', {})).api_key; await open_(); } catch (e) { $('lerr').textContent = e.message; } $('trial').disabled = false; };
 $('login').onsubmit = e => { e.preventDefault(); tok = $('tok').value.trim(); open_(); };
-$('limit').onchange = async () => { try { await api('/v1/settings', { max_multiplier: $('limit').value ? Number($('limit').value) : null }); $('saved').textContent = 'Saved. Applies to every request from this key.'; } catch (e) { $('saved').textContent = 'Not saved: ' + e.message; } };
+const explain = () => $('limit').value ? `Never pays above ${$('limit').value}×. Waits up to 90 seconds if busy.` : 'Runs at the current price, even when busy.';
+$('limit').onchange = async () => { try { await api('/v1/settings', { max_multiplier: $('limit').value ? Number($('limit').value) : null }); $('saved').textContent = 'Saved. ' + explain(); } catch (e) { $('saved').textContent = 'Not saved: ' + e.message; } };
 $('ask').onsubmit = async e => {
   e.preventDefault(); const b = $('ask').querySelector('button'); b.disabled = true; $('out').hidden = false; $('answer').textContent = $('limit').value ? 'Running, or waiting for your price…' : 'Running…'; $('receipt').textContent = '';
   try {

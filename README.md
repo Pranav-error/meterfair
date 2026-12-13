@@ -47,4 +47,4 @@ stripe listen --forward-to localhost:8000/webhook     # prints the webhook secre
 - A request already running when credit hits zero still finishes, so a client can go slightly negative.
 
 ## Prior art
-Stripe and Metronome meter usage, OpenAI sells Flex and Priority tiers, and DeepSeek has used off-peak prices. MeterFair's combination is a live price per request, a maximum price the client sets once, and an optional quote, settled through Stripe.
+Stripe and Metronome meter usage. Amazon Bedrock sells Priority, Standard and Flex tiers, OpenAI sells Batch and discounted completion windows, and DeepSeek has used off-peak prices. OpenRouter already lets a caller set a maximum price, and the request fails if no provider meets it. MeterFair differs in the combination: the price moves with one operator's own live load, requests above the limit wait for it to fall, and the charges settle through Stripe.

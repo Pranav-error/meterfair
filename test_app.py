@@ -69,17 +69,20 @@ try:
     assert call("/webhook", ev, **{"Stripe-Signature": "t=1,v1=00"})[0] == 400
     assert signed(ev)[0] == 200 and signed(ev)[0] == 200
     assert abs(call("/v1/me", key=a)[1]["balance_usd"] - before - 5) < 1e-9
+    # account-wide maximum price: validated, saved, then used by the load test below without any header
+    for bad in (1.1, 5, "x", float("nan")):
+        assert call("/v1/settings", {"max_multiplier": bad}, b)[0] == 400, bad
     # out of credit
     C = call("/api/clients", {"name": "TEST broke", "email": "test@example.com"}, ADMIN)[1]
     gateway.db("DELETE FROM credits WHERE client=?", (C["id"],))
     assert call("/v1/chat/completions", MSG, C["api_key"])[0] == 402
 
     # load: 24 chats + 12 eval jobs together; evals run at once, then wait for a low price
-    for limit in (None, "1.6"):
+    for limit in (None, 1.6):
+        assert call("/v1/settings", {"max_multiplier": limit}, b)[0] == 200 and call("/v1/me", key=b)[1]["max_multiplier"] == limit
         t0 = time.time()
         with cf.ThreadPoolExecutor(36) as ex:
-            jobs = [ex.submit(call, "/v1/chat/completions", MSG, a if i % 3 else b,
-                              **({"X-Meterfair-Max-Multiplier": limit} if limit and i % 3 == 0 else {})) for i in range(36)]
+            jobs = [ex.submit(call, "/v1/chat/completions", MSG, a if i % 3 else b) for i in range(36)]
             res = [j.result() for j in jobs]
         assert all(c == 200 for c, _ in res), [r for c, r in res if c != 200][:2]
         rec = lambda want: [r["meterfair"] for i, (_, r) in enumerate(res) if (i % 3 == 0) == want]

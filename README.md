@@ -8,16 +8,15 @@ AI capacity is scarce at some moments and idle at others, but most APIs charge t
 ## What it does
 MeterFair is an OpenAI-compatible gateway. A client changes the base URL and API key, and every request is then:
 1. **Priced by live load:** real OpenAI cost × (1.2 + 2.8 × load²), so 1.2× when idle and 4× when full.
-2. **Quoted first if wanted:** `GET /v1/quote` holds a price for 30 seconds, for one request.
-3. **Able to wait:** send `X-Meterfair-Max-Multiplier: 1.6` and the request runs only when the price is that low.
+2. **Held to the client's limit:** a client saves a maximum price once (on `/chat` or `POST /v1/settings`). Requests above it wait up to 90 seconds for the price to fall. With no limit, requests run as soon as a slot is free. The `X-Meterfair-Max-Multiplier` header overrides it per request (`none` = run now).
+3. **Quoted only if wanted:** `GET /v1/quote` holds a price for 30 seconds, useful before one large job.
 4. **Charged from actual tokens** reported by OpenAI, against prepaid credit. At zero credit the API returns 402.
 5. **Settled to Stripe:** sub-cent charges add up per client and go to a Billing Meter in whole units of $0.0001.
 
 ```python
 from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="mf_...")
-client.chat.completions.create(model="gpt-4o-mini", messages=[...],
-                               extra_headers={"X-Meterfair-Max-Multiplier": "1.6"})   # optional: wait for a low price
+client.chat.completions.create(model="gpt-4o-mini", messages=[...])   # your saved maximum price applies
 ```
 
 ## Stripe usage
@@ -48,4 +47,4 @@ stripe listen --forward-to localhost:8000/webhook     # prints the webhook secre
 - A request already running when credit hits zero still finishes, so a client can go slightly negative.
 
 ## Prior art
-Stripe and Metronome meter usage, OpenAI sells Flex and Priority tiers, and DeepSeek has used off-peak prices. MeterFair's combination is a live price per request, an upfront quote, and a client-set price limit, settled through Stripe.
+Stripe and Metronome meter usage, OpenAI sells Flex and Priority tiers, and DeepSeek has used off-peak prices. MeterFair's combination is a live price per request, a maximum price the client sets once, and an optional quote, settled through Stripe.

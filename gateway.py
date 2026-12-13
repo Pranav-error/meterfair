@@ -56,6 +56,8 @@ def db(sql, args=()):
 
 def init():
     db("CREATE TABLE IF NOT EXISTS clients(id TEXT PRIMARY KEY, ts REAL, name TEXT, email TEXT, key_hash TEXT UNIQUE, customer TEXT, subscription TEXT)")
+    if "max_mult" not in [c["name"] for c in db("PRAGMA table_info(clients)")]:
+        db("ALTER TABLE clients ADD COLUMN max_mult REAL")      # NULL = no limit, always run now
     db("CREATE TABLE IF NOT EXISTS credits(id TEXT PRIMARY KEY, ts REAL, client TEXT, cents INT)")
     db("""CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, ts REAL, client TEXT, tokens_in INT, tokens_out INT,
           cost REAL, load REAL, mult REAL, charge REAL, wait REAL, latency REAL)""")
@@ -72,7 +74,7 @@ def create_client(name, email):
         raise Refused(400, "name and a valid email are required")
     customer, sub = billing.create_customer(name.strip(), email.strip())
     cid, key = uuid.uuid4().hex, "mf_" + secrets.token_urlsafe(24)
-    db("INSERT INTO clients VALUES(?,?,?,?,?,?,?)", (cid, time.time(), name.strip(), email.strip(), hashed(key), customer, sub))
+    db("INSERT INTO clients(id,ts,name,email,key_hash,customer,subscription) VALUES(?,?,?,?,?,?,?)", (cid, time.time(), name.strip(), email.strip(), hashed(key), customer, sub))
     add_credit(cid, WELCOME_CENTS, "promotional", "welcome-" + cid)
     return {"id": cid, "api_key": key}           # shown once; only the hash is stored
 
@@ -92,6 +94,20 @@ def add_credit(client_id, cents, category, key):
         return                                   # redelivered webhook; Stripe's own idempotency keys expire
     billing.grant_credit(c[0]["customer"], cents, category, key)
     db("INSERT OR IGNORE INTO credits VALUES(?,?,?,?)", (key, time.time(), client_id, cents))
+
+
+def price_limit(value):
+    """A maximum multiplier, or None for no limit. Below 1.2 nothing could ever run."""
+    if value is None:
+        return None
+    value = float(value)
+    if not 1.2 <= value <= 4:
+        raise Refused(400, "maximum price must be between 1.2 and 4")
+    return value
+
+
+def set_limit(client_id, value):
+    db("UPDATE clients SET max_mult=? WHERE id=?", (price_limit(value), client_id))
 
 
 def spent(client_id):

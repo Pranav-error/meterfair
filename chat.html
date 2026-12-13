@@ -28,8 +28,10 @@
     <div class="panel"><div class="v" id="load">–</div><div class="dim">load right now</div></div>
     <div class="panel"><div class="v" id="bal">–</div><div class="dim">credit left</div></div>
   </div>
+  <div class="panel row"><label for="limit">My maximum price</label>
+    <select id="limit" style="background:#10141c;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit"><option value="">No limit: always run now</option><option value="1.6">1.6×: wait when busy, pay less</option><option value="2.5">2.5×: wait only at peak</option></select><span class="dim" id="saved">Applies to every request from this key.</span></div>
   <form class="panel" id="ask"><textarea id="prompt" aria-label="Your question" rows="3" required maxlength="8000" placeholder="Ask anything" style="width:100%"></textarea>
-    <div class="row" style="margin-top:10px"><button class="go">Ask at this price</button><label class="dim"><input type="checkbox" id="wait" style="min-width:0;flex:none"> I can wait for a cheap price (1.6× or less)</label></div></form>
+    <div class="row" style="margin-top:10px"><button class="go">Ask</button></div></form>
   <div class="panel" id="out" hidden aria-live="polite"><div id="answer" style="white-space:pre-wrap"></div><p class="dim" id="receipt"></p></div>
   <div class="panel row"><button id="top">Top up $20 with Stripe</button><span class="dim" id="paid"></span></div>
 </div></main>
@@ -41,13 +43,13 @@ async function api(path, body, extra = {}) {
   const j = await r.json(); if (!r.ok) throw new Error(j.error.message); return j;
 }
 async function tick() { const m = await api('/v1/me'); $('who').textContent = m.name; $('mult').textContent = m.multiplier.toFixed(2) + '×'; $('load').textContent = Math.round(m.load * 100) + '%'; $('bal').textContent = usd(m.balance_usd); }
-async function open_() { try { await tick(); } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
+async function open_() { try { await tick(); const lim = (await api('/v1/me')).max_multiplier ?? ''; if (![...$('limit').options].some(o => o.value === String(lim))) $('limit').add(new Option(lim + '×', lim)); $('limit').value = lim; } catch (e) { $('lerr').textContent = e.message; return; } sessionStorage.mfKey = tok; $('login').hidden = true; $('app').hidden = false; setInterval(() => tick().catch(() => {}), 2000); }
 $('login').onsubmit = e => { e.preventDefault(); tok = $('tok').value.trim(); open_(); };
+$('limit').onchange = async () => { try { await api('/v1/settings', { max_multiplier: $('limit').value ? Number($('limit').value) : null }); $('saved').textContent = 'Saved. Applies to every request from this key.'; } catch (e) { $('saved').textContent = 'Not saved: ' + e.message; } };
 $('ask').onsubmit = async e => {
-  e.preventDefault(); const b = $('ask').querySelector('button'); b.disabled = true; $('out').hidden = false; $('answer').textContent = $('wait').checked ? 'Waiting for a cheap price…' : 'Running…'; $('receipt').textContent = '';
+  e.preventDefault(); const b = $('ask').querySelector('button'); b.disabled = true; $('out').hidden = false; $('answer').textContent = $('limit').value ? 'Running, or waiting for your price…' : 'Running…'; $('receipt').textContent = '';
   try {
-    const h = $('wait').checked ? { 'X-Meterfair-Max-Multiplier': '1.6' } : { 'X-Meterfair-Quote': (await api('/v1/quote')).quote_id };
-    const r = await api('/v1/chat/completions', { messages: [{ role: 'user', content: $('prompt').value }] }, h), m = r.meterfair;
+    const r = await api('/v1/chat/completions', { messages: [{ role: 'user', content: $('prompt').value }] }), m = r.meterfair;
     $('answer').textContent = r.choices[0].message.content;
     $('receipt').textContent = `${r.usage.total_tokens} tokens · OpenAI cost ${usd(m.openai_cost_usd)} × ${m.multiplier.toFixed(2)} = charged ${usd(m.charged_usd)}` + (m.waited_s >= 1 ? ` · waited ${m.waited_s} s` : '');
   } catch (err) { $('answer').textContent = err.message; }

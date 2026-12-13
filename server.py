@@ -67,7 +67,7 @@ class H(BaseHTTPRequestHandler):
             return gateway.quote(gateway.client_for(self.token())["id"])
         if path == "/v1/me":
             c = gateway.client_for(self.token())
-            return {**gateway.status(), "name": c["name"], "balance_usd": gateway.balance(c["id"])}
+            return {**gateway.status(), "name": c["name"], "balance_usd": gateway.balance(c["id"]), "max_multiplier": c["max_mult"]}
         if path == "/api/overview":
             self.admin()
             return {**gateway.overview(), "webhooks": WEBHOOKS[-20:]}
@@ -89,8 +89,12 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(raw or b"{}")
         if path == "/v1/chat/completions":
             client = gateway.client_for(self.token())
-            limit = self.headers.get("X-Meterfair-Max-Multiplier")
-            return gateway.complete(client, body, self.headers.get("X-Meterfair-Quote"), float(limit) if limit else None)
+            limit = self.headers.get("X-Meterfair-Max-Multiplier")      # per request; "none" = run now
+            limit = client["max_mult"] if limit is None else gateway.price_limit(None if limit == "none" else limit)
+            return gateway.complete(client, body, self.headers.get("X-Meterfair-Quote"), limit)
+        if path == "/v1/settings":
+            gateway.set_limit(gateway.client_for(self.token())["id"], body["max_multiplier"])
+            return {"ok": True}
         if path == "/v1/topup":
             client, usd = gateway.client_for(self.token()), int(body["usd"])
             if not 20 <= usd <= 100:             # below $20 the fixed card fee eats the margin

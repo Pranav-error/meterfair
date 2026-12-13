@@ -21,7 +21,7 @@ client.chat.completions.create(model="gpt-4o-mini", messages=[...],
 ```
 
 ## Stripe usage
-Billing Meter, metered Price, a Subscription per client, promotional and paid Credit Grants, Checkout for top-ups, signed webhooks (a repeated delivery credits once), and invoice previews. Settlements are written to the ledger before sending and retried with the same identifier.
+Billing Meter, metered Price, a Subscription per client, promotional and paid Credit Grants, Checkout for top-ups ($20 minimum, so the fixed card fee does not eat the margin), signed webhooks (a repeated delivery credits once), and invoice previews. Settlements are written to the ledger before sending and retried with the same identifier.
 
 ## Measured result
 A load test with real OpenAI calls: 24 chat requests and 12 eval jobs arriving together, 8 slots. One run of each (`test_app.py`), so expect variation.

@@ -61,7 +61,8 @@ try:
     for bad in ({**MSG, "stream": True}, {**MSG, "model": "gpt-6"}, {"messages": "hi"}, {**MSG, "max_tokens": -1}, [], b"{"):
         assert call("/v1/chat/completions", bad, a)[0] == 400, bad
     # top-up: forged webhook refused, real signature credited exactly once even if delivered twice
-    assert call("/v1/topup", {"usd": 5}, a)[1]["url"].startswith("https://checkout.stripe.com/")
+    assert call("/v1/topup", {"usd": 5}, a)[0] == 400
+    assert call("/v1/topup", {"usd": 20}, a)[1]["url"].startswith("https://checkout.stripe.com/")
     ev = {"id": "evt_t", "object": "event", "type": "checkout.session.completed", "data": {"object": {
         "id": "cs_test_" + A["id"], "object": "checkout.session", "payment_status": "paid", "amount_total": 500, "metadata": {"app": "meterfair", "client_id": A["id"]}}}}
     before = call("/v1/me", key=a)[1]["balance_usd"]

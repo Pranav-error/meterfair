@@ -93,8 +93,8 @@ class H(BaseHTTPRequestHandler):
             return gateway.complete(client, body, self.headers.get("X-Meterfair-Quote"), float(limit) if limit else None)
         if path == "/v1/topup":
             client, usd = gateway.client_for(self.token()), int(body["usd"])
-            if not 1 <= usd <= 100:
-                raise gateway.Refused(400, "top-up must be $1 to $100")
+            if not 20 <= usd <= 100:             # below $20 the fixed card fee eats the margin
+                raise gateway.Refused(400, "top-up must be $20 to $100")
             return {"url": billing.checkout(client["customer"], client["id"], usd, PUBLIC_URL)}
         if path == "/api/clients":
             self.admin()
@@ -105,7 +105,7 @@ class H(BaseHTTPRequestHandler):
         WEBHOOKS.append({"t": time.strftime("%H:%M:%S"), "type": ev["type"]})
         obj = ev["data"]["object"]
         meta = obj.get("metadata") or {}
-        if ev["type"] == "checkout.session.completed" and meta.get("app") == "meterfair" and obj["payment_status"] == "paid":
+        if ev["type"] in ("checkout.session.completed", "checkout.session.async_payment_succeeded") and meta.get("app") == "meterfair" and obj["payment_status"] == "paid":
             gateway.add_credit(meta["client_id"], obj["amount_total"], "paid", "topup-" + obj["id"])
         return {"ok": True}
 

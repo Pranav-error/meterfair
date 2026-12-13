@@ -88,6 +88,8 @@ def add_credit(client_id, cents, category, key):
     c = db("SELECT customer FROM clients WHERE id=?", (client_id,))
     if not c:
         raise Refused(400, "unknown client")
+    if db("SELECT 1 FROM credits WHERE id=?", (key,)):
+        return                                   # redelivered webhook; Stripe's own idempotency keys expire
     billing.grant_credit(c[0]["customer"], cents, category, key)
     db("INSERT OR IGNORE INTO credits VALUES(?,?,?,?)", (key, time.time(), client_id, cents))
 

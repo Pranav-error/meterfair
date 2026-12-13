@@ -31,7 +31,7 @@
   <form class="panel" id="ask"><textarea id="prompt" aria-label="Your question" rows="3" required maxlength="8000" placeholder="Ask anything" style="width:100%"></textarea>
     <div class="row" style="margin-top:10px"><button class="go">Ask at this price</button><label class="dim"><input type="checkbox" id="wait" style="min-width:0;flex:none"> I can wait for a cheap price (1.6× or less)</label></div></form>
   <div class="panel" id="out" hidden aria-live="polite"><div id="answer" style="white-space:pre-wrap"></div><p class="dim" id="receipt"></p></div>
-  <div class="panel row"><button id="top">Top up $5 with Stripe</button><span class="dim" id="paid"></span></div>
+  <div class="panel row"><button id="top">Top up $20 with Stripe</button><span class="dim" id="paid"></span></div>
 </div></main>
 <script>
 const $ = id => document.getElementById(id), usd = (v, d = 6) => '$' + v.toFixed(d);
@@ -53,7 +53,7 @@ $('ask').onsubmit = async e => {
   } catch (err) { $('answer').textContent = err.message; }
   b.disabled = false; tick().catch(() => {});
 };
-$('top').onclick = async () => { $('top').disabled = true; try { location.href = (await api('/v1/topup', { usd: 5 })).url; } catch (e) { $('paid').textContent = e.message; $('top').disabled = false; } };
+$('top').onclick = async () => { $('top').disabled = true; try { location.href = (await api('/v1/topup', { usd: 20 })).url; } catch (e) { $('paid').textContent = e.message; $('top').disabled = false; } };
 if (new URLSearchParams(location.search).has('paid')) $('paid').textContent = 'Payment done. Credit appears once Stripe confirms it.';
 if (tok) open_();
 </script></body></html>
